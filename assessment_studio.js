@@ -43,9 +43,10 @@ const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = rand(0
 
 /* Situational items built from the instructor's module definitions */
 function fromModules(modules) {
-  const defs = modules.flatMap(m => CCT.Lessons.extract(m.content).definitions.map(d => ({ ...d, m })));
+  const balanced = t => t.split('(').length === t.split(')').length; // drop terms cut off inside brackets
+  const defs = modules.flatMap(m => CCT.Lessons.extract(m.content).definitions.map(d => ({ ...d, m }))).filter(d => balanced(d.term));
   return defs.map((d, i) => {
-    const clue = d.meaning.replace(new RegExp(d.term, 'ig'), 'it').replace(/\.$/, '');
+    const clue = d.meaning.replace(new RegExp(d.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), 'it').replace(/\.$/, '');
     const others = shuffle(defs.filter(o => o.term !== d.term).map(o => o.term)).slice(0, 3);
     const base = { topic: d.m.title, moduleId: d.m.id, explanation: `See ${d.m.title}: ${d.term}.`, answer: d.term };
     return others.length === 3 && i % 3
