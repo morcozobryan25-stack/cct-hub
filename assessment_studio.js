@@ -83,14 +83,40 @@ function calc(expr, prior) {
   try { return Function(`"use strict";return (${e})`)(); } catch { return NaN; }
 }
 const same = (a, b) => Math.abs(a - b) <= Math.max(0.01, Math.abs(b) * 0.001);
-const clean = s => String(s ?? '').trim().toLowerCase().replace(/[\s₱,]+/g, '');
+/* "3 meters", "3m" and "3 m." are the same answer. Units are not converted. */
+const UNITS = { m: 'meter meters metre metres', cm: 'centimeter centimeters', mm: 'millimeter millimeters', km: 'kilometer kilometers', g: 'gram grams', kg: 'kilogram kilograms kilo kilos',
+  l: 'liter liters litre litres', ml: 'milliliter milliliters', s: 'sec secs second seconds', min: 'mins minute minutes', h: 'hr hrs hour hours', '%': 'percent', deg: '° degree degrees', peso: 'pesos php ₱', year: 'years yr yrs', unit: 'units' };
+function quantity(v) {
+  let s = String(v ?? '').trim().toLowerCase().replace(/,(?=\d{3})/g, '').replace(/\.+$/, ''), unit = '';
+  const money = s.match(/^(₱|php|p)\s*(?=-?\.?\d)/);
+  if (money) { unit = 'peso'; s = s.slice(money[0].length); }
+  const hit = s.match(/^(-?\d*\.?\d+)(?:\s*\/\s*(\d*\.?\d+))?\s*(.*)$/);
+  if (!hit) return null;
+  let rest = hit[3].replace(/\./g, '').trim(), power = '';
+  if (/^(square|sq) */.test(rest)) { power = '2'; rest = rest.replace(/^(square|sq) */, ''); }
+  if (/^(cubic|cu) */.test(rest)) { power = '3'; rest = rest.replace(/^(cubic|cu) */, ''); }
+  const exp = rest.match(/\s*(\^?[23]|²|³)$/);
+  if (exp) { power = /2|²/.test(exp[1]) ? '2' : '3'; rest = rest.slice(0, exp.index); }
+  const base = Object.keys(UNITS).find(k => k === rest || UNITS[k].split(' ').includes(rest)) || rest.replace(/\s+/g, '');
+  return { n: hit[2] ? hit[1] / hit[2] : Number(hit[1]), unit: base + power || unit };
+}
+function matches_(response, key) {
+  const text = v => String(v ?? '').toLowerCase().replace(/\.+\s*$/, '').replace(/[\s₱,]+/g, '');
+  if (text(response) === text(key)) return true;
+  const a = quantity(response), b = quantity(key);
+  return !!a && !!b && Math.abs(a.n - b.n) < 1e-9 && (!b.unit || a.unit === b.unit); // a unit in the key is required
+}
 /* response: string, or array of step values for word problems */
 function scoreItem(q, response) {
   if (q.type !== 'wp') { // "answer A|answer B" lists accepted answers
-    const hit = String(q.answer).split('|').some(x => clean(response) === clean(x));
-    return { points: hit ? q.points : 0, review: !hit && q.type === 'sa' && clean(response) !== '' };
+    const hit = String(q.answer).split('|').some(x => matches_(response, x));
+    return { points: hit ? q.points : 0, review: !hit && q.type === 'sa' && String(response ?? '').trim() !== '' };
   }
-  const given = [].concat(response ?? []).map(v => clean(v) === '' ? NaN : Number(clean(v))), truth = [];
+  if (!q.steps?.length) { // your own word problem with only a final answer
+    const hit = !!q.answer && String(q.answer).split('|').some(x => matches_([].concat(response)[0], x));
+    return { points: hit ? q.points : 0, review: !hit };
+  }
+  const given = [].concat(response ?? []).map(v => quantity(v)?.n ?? NaN), truth = [];
   let points = 0, review = false;
   (q.steps || []).forEach((s, i) => {
     if (!s.expr) { review = true; return; } // text steps (formula, method) are checked by hand
@@ -136,31 +162,56 @@ function downloadPaper(a) { // question paper only, never the key
 /* ---------- Import an existing exam (.docx or .txt) ---------- */
 async function examText(file) {
   if (!/\.docx$/i.test(file.name)) return file.text();
-  const { value } = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() });
+  const { value } = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() }, { ignoreEmptyParagraphs: false }) // keeps equation-only items;
   const doc = new DOMParser().parseFromString(value.replace(/<li>/g, '<li>• ').replace(/<\/(p|li|h\d|tr)>/g, '$&\n'), 'text/html');
   return doc.body.textContent;
 }
 function parseExam(text) {
-  const items = []; let type = 'mc', q, skip = false;
-  for (const raw of text.split('\n')) {
-    const line = raw.trim(); if (!line) continue;
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const items = [], keys = [];
+  let type = 'mc', part = '', q = null, skip = false, inKey = false, auto = 0, waiting = 0;
+  const heading = line => {
+    const roman = line.match(/^(?:test|part)\s+([IVX]+|\d+)\b/i);
+    const kind = /true or false/i.test(line) ? 'tf' : /identification/i.test(line) ? 'id' : /multiple choice/i.test(line) ? 'mc' : /(problem solving|word problem|solve the following)/i.test(line) ? 'wp' : null;
+    if (!roman && !(kind && line.length < 80 && !/^\d/.test(line))) return false;
+    waiting = 0; type = kind || 'wp'; part = roman ? roman[1].toUpperCase() : type; q = null; auto = 0; return true;
+  };
+  for (const line of lines) {
+    if (/^(answer\s*key|answers?|key to correction)s?\s*:?$/i.test(line)) { inKey = true; skip = false; part = ''; auto = 0; continue; }
     if (/general (directions|instructions)/i.test(line)) skip = true; // numbered rules are not items
     if (/^(directions\s*:|test\s+[IVX\d])/i.test(line)) skip = false;
-    if (skip) continue;
-    if (/^test\s+[IVX\d]+\b/i.test(line)) { // "TEST III. SOLVING LIMITS" starts a new part
-      type = /true or false/i.test(line) ? 'tf' : /identification/i.test(line) ? 'id' : /multiple choice/i.test(line) ? 'mc' : 'wp'; q = null; continue; }
-    if (/true or false/i.test(line) && line.length < 60) { type = 'tf'; q = null; continue; }
-    if (/identification/i.test(line) && line.length < 60) { type = 'id'; q = null; continue; }
-    if (/(problem solving|word problem|solve the following)/i.test(line) && line.length < 80) { type = 'wp'; q = null; continue; }
-    if (/multiple choice/i.test(line) && line.length < 60) { type = 'mc'; q = null; continue; }
-    const start = line.match(/^(?:\d+[.)]|•)\s*(.+)/);
-    if (start) { q = { id: crypto.randomUUID(), type, stem: start[1], choices: type === 'mc' ? [] : undefined, answer: '', points: 1,
+    if (skip || heading(line)) continue;
+    if (inKey) {
+      const pairs = /(\d+)\s*[.):\-]?\s*(true|false|[A-F])\b\.?/gi;
+      if (waiting && /^\d+[.)](\s|$)/.test(line)) waiting = 0; // that answer was empty (an equation)
+      if (waiting) { keys.push({ part, no: waiting, value: line }); waiting = 0; }
+      else if (/^\d+[.)]?$/.test(line)) waiting = parseInt(line, 10); // table: number cell, then answer cell
+      else if (line.match(pairs) && !line.replace(pairs, '').replace(/[\s,;|]/g, '')) for (const m of line.matchAll(pairs)) keys.push({ part, no: +m[1], value: m[2] });
+      else { const one = line.match(/^(\d+)\s*[.):\-]\s*(.+)$/) || (line.startsWith('•') && [0, ++auto, line.slice(1).trim()]);
+        if (one) keys.push({ part, no: +one[1], value: one[2] }); }
+      continue;
+    }
+    const start = line.match(/^(?:(\d+)[.)](?!\d)|•)\s*(.*)/), given = line.match(/^(?:correct\s+)?(?:answer|ans)\s*[:\-]\s*(.+)$/i);
+    if (given && q) q.given = given[1];
+    else if (start) { q = { id: crypto.randomUUID(), type, part, no: start[1] ? +start[1] : ++auto, stem: start[2] || '[Equation not imported. Retype this question.]', blank: !start[2], choices: type === 'mc' ? [] : undefined, answer: '', points: 1,
       topic: '', bloom: 'Understand', difficulty: 5 }; items.push(q); }
-    else if (q?.choices && /^[A-D][.)]\s/.test(line)) // "A. x <tab> C. y" may share a line
-      line.split(/\t+|\s{2,}(?=[A-D][.)]\s)/).forEach(part => { const m = part.match(/^([A-D])[.)]\s*(.+)/); if (m) q.choices['ABCD'.indexOf(m[1])] = m[2]; });
-    else if (q && /^(prepared|checked|approved|noted) by/i.test(line)) q = null;
+    else if (q?.choices && /^[A-F][.)]\s/.test(line)) // "A. x <tab> C. y" may share a line
+      line.split(/\t+|\s{2,}(?=[A-F][.)]\s)/).forEach(c => { const m = c.match(/^([A-F])[.)]\s*(.+)/); if (m) q.choices['ABCDEF'.indexOf(m[1])] = m[2]; });
+    else if (/^(prepared|checked|approved|noted) by/i.test(line)) q = null;
   }
-  return items.map(i => i.choices && !i.choices.length ? { ...i, type: 'id', choices: undefined } : i);
+  const done = items.map(i => i.choices && !i.choices.length ? { ...i, type: 'id', choices: undefined } : i);
+  const setAnswer = (item, value) => {
+    const v = value.replace(/\*+/g, '').trim(), letter = v.match(/^([A-F])(?:[.)]|$)/i);
+    if (item.choices) item.answer = (letter && item.choices['ABCDEF'.indexOf(letter[1].toUpperCase())]) || item.choices.find(c => c?.toLowerCase() === v.toLowerCase()) || '';
+    else item.answer = item.type === 'tf' ? (/^t(rue)?\.?$/i.test(v) ? 'True' : /^f(alse)?\.?$/i.test(v) ? 'False' : '') : v;
+  };
+  done.forEach(i => { if (i.given) setAnswer(i, i.given); });
+  for (const k of keys) {
+    let found = done.filter(i => i.no === k.no && (!k.part || i.part === k.part));
+    if (!found.length && !k.part && done[k.no - 1]) found = [done[k.no - 1]];
+    if (found.length === 1) setAnswer(found[0], k.value); // unclear matches are left blank for you
+  }
+  return done.filter(i => !i.blank || i.answer || keys.length).map(({ part, no, given, blank, ...i }) => i); // empty numbers without answers are dropped
 }
 const suggest = topic => [`Pre-test: 5 recall items on ${topic}`, `Activity: students photograph or sketch a real example of ${topic} and explain the rule`,
   `Quiz: 10 situational items on ${topic}, difficulty 3–7`, `Performance task: design a product or layout that applies ${topic}`];
@@ -209,7 +260,7 @@ async function render() {
   root.innerHTML = `<h1 class="text-2xl font-bold text-[#6B0F1A]">Assessment studio</h1>
   <div class="bg-white border rounded p-4 my-3 flex flex-wrap gap-3 items-center">
     <input id="title" value="${esc(draft.title)}" placeholder="Assessment title" class="${box} w-full">
-    <select id="type" class="${box}">${opt(TYPES.map(t => [t, t]), draft.type)}</select>
+    <select id="type" class="${box}">${opt(TYPES.map(t => [t, t === 'remediation' ? 'practice (not graded)' : t]), draft.type)}</select>
     <input id="topics" value="${esc(draft.coverage)}" placeholder="Coverage, e.g. symmetry, fibonacci" class="${box} flex-1">
     ${Object.entries(KINDS).map(([k, t]) => num('n_' + k, t + ' items', k === 'mc' ? 10 : 0) + num('p_' + k, 'pts each', k === 'wp' ? 5 : 1, 1)).join('')}
     ${num('min', 'Difficulty from', 1, 1, 10, 'range')}${num('max', 'to', 10, 1, 10, 'range')}
@@ -245,7 +296,9 @@ const actions = {
     const modules = (await C().all('modules')).filter(m => !m.deleted && classes.some(c => c.id === m.classId) &&
       (!topics.length || topics.some(t => (m.title + ' ' + m.content).toLowerCase().includes(t))));
     const range = [+$('min').value, +$('max').value].sort((a, b) => a - b), target = +$('target').value;
-    const r = generate({ counts, points, min: range[0], max: range[1], topics, modules });
+    const mine = new Set((await C().all('assessments')).filter(a => classes.some(c => c.id === a.classId)).flatMap(a => a.items.map(q => q.id)));
+    const bank = (await C().all('questions')).filter(q => mine.has(q.id) && !q.deleted); // your saved questions
+    const r = generate({ counts, points, min: range[0], max: range[1], topics, modules, bank });
     draft.items = r.items; draft.coreId = null;
     const notes = [...r.short.map(s => 'Not enough in the bank. ' + s)];
     if (target && target !== total(r.items)) notes.push(`Total is ${total(r.items)}, target is ${target}. Adjust item points.`);
@@ -284,7 +337,11 @@ async function init({ el, user }) {
   root.onchange = async e => {
     const t = e.target;
     try {
-      if (t.id === 'file' && t.files[0]) { collect(); draft.items = parseExam(await examText(t.files[0])); draft.coreId = null; await render(); }
+      if (t.id === 'file' && t.files[0]) { collect(); const found = parseExam(await examText(t.files[0])), name = t.files[0].name;
+        if (!found.length) { t.value = ''; return alert('No questions found in ' + name + '. Number each question like "1." and put choices on lines starting A. B. C. D.'); }
+        draft.items = found; draft.coreId = null; await render();
+        const blank = found.map((q, i) => q.answer ? null : i + 1).filter(Boolean);
+        alert(`${name}: ${found.length} questions imported, ${found.length - blank.length} with answers.${blank.length ? ' Check items: ' + blank.join(', ') : ''}`); }
       if (t.dataset.f === 'rubric' && t.value) { const box = t.closest('.item'); box.querySelector('[data-k=steps]').value = RUBRICS[t.value];
         box.querySelector('[data-k=points]').value = 5; }
     } catch (err) { alert(err.message); }

@@ -180,7 +180,10 @@ const actions = {
   practice() {
     const type = $('#fmt').value, range = [+$('#dmin').value, +$('#dmax').value].sort((a, b) => a - b);
     const { items } = CCT.Assess.generate({ counts: { [type]: Math.min(20, +$('#n').value) }, points: { mc: 1, tf: 1, id: 1, wp: 5 }, min: range[0], max: range[1],
-      topics: [], modules: data.modules, builtin: /math\s*1a/i.test(data.cls.courseCode) });
+      topics: [], modules: data.modules,
+      // practice sets, plus quizzes already taken and closed
+      bank: data.exams.filter(a => a.type === 'remediation' || (a.closesAt && new Date(a.closesAt) < new Date() && data.subs.some(s => s.assessmentId === a.id)))
+        .flatMap(a => a.items).filter(q => q.answer), builtin: /math\s*1a/i.test(data.cls.courseCode) });
     if (!items.length) return alert('No practice items for that format and difficulty yet. Try another range.');
     start({ id: 'practice_' + subject + '_' + Date.now(), title: 'Practice quiz', practice: true, items });
   },
