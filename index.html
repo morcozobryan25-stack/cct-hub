@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CCT Lesson &amp; Assessment Hub</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@4.0.0/dist/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#6B0F1A">
+</head>
+<body class="bg-[#F8FAFC] text-[#1E293B] pb-16">
+  <main id="app" class="max-w-5xl mx-auto p-4"></main>
+  <section id="lessons" class="max-w-5xl mx-auto p-4"></section>
+  <section id="assess" class="max-w-5xl mx-auto p-4"></section>
+  <section id="tos" class="max-w-5xl mx-auto p-4"></section>
+  <section id="grade" class="max-w-5xl mx-auto p-4"></section>
+  <section id="analytics-board" class="max-w-5xl mx-auto p-4"></section>
+  <section id="sync" class="max-w-5xl mx-auto p-4"></section>
+  <section id="account" class="max-w-5xl mx-auto p-4"></section>
+  <script src="roster_and_classes.js"></script>
+  <script src="lessons_and_slides.js"></script>
+  <script src="assessment_studio.js"></script>
+  <script src="tos_and_exam_export.js"></script>
+  <script src="grading_and_attendance.js"></script>
+  <script src="analytics_dashboard.js"></script>
+  <script src="google_sync.js"></script>
+  <script src="admin_and_pwa.js"></script>
+  <script>CCT.App.start({ el: document.getElementById('app') }).catch(err => alert(err.message));</script>
+</body>
+</html>
