@@ -58,7 +58,7 @@ function subjectView() {
   ${card(`Activities (${missing.length} not submitted)`, data.exams.filter(a => a.type === 'activity').map(row).join(''))}
   ${card('Attendance', `<p class="text-sm">Present ${count('present')}, late ${count('late')}, absent ${count('absent')}, excused ${count('excused')}. <b>${esc(data.ud.note)}</b></p>`)}
   <div id="analytics"></div>
-  ${card('Reviewer', data.modules.map(x => `<p class="text-sm my-1">${esc(x.title)} ${btn('lesson', 'Read', x.id)} ${btn('notes', 'PDF', x.id)}</p>`).join('') + '<div id="lesson"></div>')}
+  ${card('Reviewer', data.modules.map(x => `<p class="text-sm my-1">${esc(x.title)} ${btn('full', 'Full lesson', x.id)} ${x.fileBlob ? btn('file', 'Original file', x.id) : ''} ${btn('lesson', 'Summary', x.id)} ${btn('notes', 'PDF', x.id)}</p>`).join('') + '<div id="lesson"></div>')}
   ${card('Practice quiz (does not affect grades)', `<label class="text-sm">Format <select id="fmt" class="border rounded p-1"><option value="mc">Multiple choice</option><option value="tf">True or false</option><option value="id">Identification</option><option value="wp">Word problem</option></select></label>
     <label class="text-sm">Difficulty from <input id="dmin" type="number" min="1" max="10" value="1" class="border rounded w-14"> to <input id="dmax" type="number" min="1" max="10" value="10" class="border rounded w-14"></label>
     <label class="text-sm">Items <input id="n" type="number" min="1" max="20" value="5" class="border rounded w-14"></label> ${btn('practice', 'Start practice')}`)}`;
@@ -160,6 +160,13 @@ const actions = {
   result: id => resultView(find(id), data.subs.find(s => s.assessmentId === id)),
   paper: id => CCT.Assess.downloadPaper(find(id)),
   lesson: id => { $('#lesson').innerHTML = lessonHtml(data.modules.find(m => m.id === id)); },
+  full: id => { const m = data.modules.find(x => x.id === id);
+    $('#lesson').innerHTML = `<h3 class="font-bold mt-2">${esc(m.title)}</h3><div class="whitespace-pre-wrap text-sm">${esc(m.content)}</div>`; },
+  file(id) { // the uploaded file itself; PDFs preview here, other types download
+    const f = data.modules.find(x => x.id === id).fileBlob, url = URL.createObjectURL(f), name = f.name || 'module';
+    $('#lesson').innerHTML = `<p class="my-2 text-sm"><a class="underline" href="${url}" download="${esc(name)}">Download ${esc(name)}</a></p>
+      ${/\.pdf$/i.test(name) ? `<iframe src="${url}" title="${esc(name)}" class="w-full border" style="height:80vh"></iframe>` : ''}`;
+  },
   notes(id) {
     const m = data.modules.find(x => x.id === id), d = new jspdf.jsPDF(); let y = 20;
     for (const line of d.splitTextToSize(`${m.title}\n\n${m.reviewerNotes}`.replace(/₱/g, 'PHP '), 175)) { if (y > 280) { d.addPage(); y = 20; } d.text(line, 18, y); y += 7; }

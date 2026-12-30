@@ -62,17 +62,45 @@ function coverage(topics, modules) {
 
 /* ---------- Deck, reviewer, flashcards (rule-based, works offline) ---------- */
 const short = (s, n = 16) => { const w = s.split(/\s+/); return w.length > n ? w.slice(0, n).join(' ') + '…' : s; };
-function buildDeck(cls, m) {
+/* Sections in the module's own order; lines broken mid-sentence (common in PDFs) are rejoined */
+function sections(text) {
+  const out = [{ title: 'Lesson', lines: [] }];
+  let open = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim().replace(/^[•\-*]\s*/, '');
+    if (!line) { open = false; continue; }
+    const heading = /^#+\s/.test(line) || (line.length < 60 && !/[.:;,=?!]/.test(line) && !open);
+    if (heading) out.push({ title: line.replace(/^#+\s*/, ''), lines: [] });
+    else {
+      const list = out[out.length - 1].lines;
+      if (open && list.length) list[list.length - 1] += ' ' + line; else list.push(line);
+    }
+    open = !heading && !/[.!?:;]$/.test(line) && line.length > 60;
+  }
+  return out.filter(s => s.lines.length);
+}
+/* Every section, five points per slide; the full wording goes to the speaker notes */
+function detailSlides(m, add) {
+  for (const sec of sections(m.content)) {
+    const points = sec.lines.flatMap(l => l.split(/(?<=[.!?])\s+(?=[A-Z])/));
+    for (let i = 0; i < points.length; i += 5) {
+      const part = points.slice(i, i + 5);
+      add(sec.title + (i ? ' (continued)' : ''), part.map(s => short(s, 30)), part.join('\n'), 4);
+    }
+  }
+}
+function buildDeck(cls, m, detailed = true) {
   const x = extract(m.content), slides = [];
   const add = (title, bullets, notes, minutes) => slides.push({ title, bullets, notes, minutes, image: '' });
   add(m.title, ['City College of Tagaytay', 'School of Arts and Sciences', `${cls.courseCode} – ${cls.title}`, cls.instructorName],
     `Greet the class and introduce "${m.title}". Ask what students already know about it.`, 2);
   const concepts = [...x.definitions.map(d => `${d.term}: ${d.meaning}`), ...x.points].slice(0, 12);
-  for (let i = 0; i < concepts.length; i += 4)
+  if (detailed) detailSlides(m, add);
+  else for (let i = 0; i < concepts.length; i += 4)
     add(x.subtopics[i / 4] || 'Key concepts', concepts.slice(i, i + 4).map(s => short(s)),
       'Explain each point in your own words:\n' + concepts.slice(i, i + 4).join('\n'), 5);
   const fe = [...x.formulas.slice(0, 2), ...x.examples.slice(0, 3)];
-  if (fe.length) add('Formulas and examples', fe.map(s => short(s, 24)), 'Work one example on the board, then let students try one.\n' + fe.join('\n'), 8);
+  if (!detailed && fe.length) add('Formulas and examples', fe.map(s => short(s, 24)), 'Work one example on the board, then let students try one.\n' + fe.join('\n'), 8);
   const quiz = x.definitions.slice(0, 3);
   add('Quick check', quiz.length ? quiz.map(d => `Which term means: ${short(d.meaning, 14)}`)
     : ['State one key idea from today.', 'Give one real-life example.'],
@@ -191,7 +219,7 @@ async function render() {
     if (staff()) h += `<p class="text-sm">Found ${x.topics.length} topics, ${x.subtopics.length} subtopics, ${x.definitions.length} definitions, ${x.formulas.length} formulas, ${x.examples.length} example lines.</p>
       <fieldset class="text-sm my-2"><legend>Syllabus topics covered</legend>${topics.map(t => `<label class="mr-3"><input type="checkbox" data-topic="${t.id}" ${lesson.topicIds.includes(t.id) ? 'checked' : ''}> ${esc(t.title)}</label>`).join('')}</fieldset>
       <textarea id="notes" rows="6" class="${box}" aria-label="Reviewer notes">${esc(lesson.reviewerNotes)}</textarea>
-      <div class="flex flex-wrap gap-2 my-2">${btn('keep', lesson.published ? 'Save changes' : 'Save draft')}${btn('publish', lesson.published ? 'Unpublish' : 'Publish to students')}${btn('generate', deck ? 'Regenerate slides' : 'Generate slides')}</div>
+      <div class="flex flex-wrap gap-2 my-2">${btn('keep', lesson.published ? 'Save changes' : 'Save draft')}${btn('publish', lesson.published ? 'Unpublish' : 'Publish to students')}<select id="detail" class="border rounded text-sm" aria-label="Slide detail"><option value="full">Detailed (whole module)</option><option value="summary">Summary</option></select>${btn('generate', deck ? 'Regenerate slides' : 'Generate slides')}</div>
       ${file('cct', 'CCT logo', 'image/*')}${file('sas', 'School of Arts and Sciences logo', 'image/*')}`;
     else h += `<pre class="whitespace-pre-wrap text-sm font-sans">${esc(lesson.reviewerNotes)}</pre>`;
     h += `<h3 class="font-bold mt-3">Flashcards</h3>${cards(lesson).map(([q, a]) => `<details class="border rounded p-2 my-1 text-sm"><summary>${esc(q)}</summary>${esc(a)}</details>`).join('')}`;
@@ -252,7 +280,7 @@ const actions = {
   publish: () => saveLesson(true),
   async generate() {
     if (data.deck && !confirm('Replace the current slides and your edits?')) return false;
-    await saveDeck(buildDeck(data.cls, data.lesson));
+    await saveDeck(buildDeck(data.cls, data.lesson, $('#detail').value !== 'summary'));
   },
   saveDeck: () => saveDeck(editedDeck()),
   pptx: async () => { await exportPptx(data.cls, data.lesson.title, editedDeck()); return false; },
