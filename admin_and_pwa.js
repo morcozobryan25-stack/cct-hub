@@ -73,6 +73,7 @@ async function startTeaching(u) {
   await CCT.Roster.init({ el: mount('app'), user, hooks: { verifyApproval: checkApprovalPin } });
   for (const [mod, id] of [['Lessons','lessons'], ['Assess','assess'], ['Exam','tos'], ['Grade','grade'], ['Analytics','analytics-board'], ['Sync','sync']])
     await CCT[mod].init({ el: mount(id), user });
+  addMenu(user);
   const panel = mount('account');
   panel.innerHTML = `<section class="bg-white border rounded p-4"><h2 class="font-bold text-[#6B0F1A]">My approval PIN</h2>
     <p class="text-sm">${u.approvalHash ? 'A private PIN is set.' : '<b class="text-red-700">The test PIN 1234 is still active. Change it before real use.</b>'}</p>
@@ -84,6 +85,26 @@ async function startTeaching(u) {
       if (!/^\d{6}$/.test(v)) return alert('Use exactly 6 digits.');
       await setPassword(u.id, v, 'approval'); alert('Approval PIN saved.'); }
   };
+}
+
+/* One section at a time, chosen from a menu that stays at the top */
+function addMenu(user) {
+  const tabs = [['app','Classes'], ['lessons','Lessons'], ['assess','Assessments'], ['tos','TOS and exams'], ['grade','Grades and attendance'],
+    ['analytics-board','Analytics'], ['sync','Sync and backup'], ['account','Account']];
+  const nav = document.createElement('nav');
+  nav.className = 'sticky top-0 z-10 bg-white border-b-4 border-[#6B0F1A] p-2 flex flex-wrap gap-2 justify-center';
+  nav.innerHTML = tabs.map(([id, label]) => `<button type="button" data-tab="${id}" class="px-3 py-1.5 rounded text-sm">${label}</button>`).join('');
+  document.body.prepend(nav);
+  const stale = new Set();
+  window.addEventListener('cct:changed', () => ['lessons', 'grade'].forEach(id => stale.add(id)));
+  const show = async id => {
+    for (const [other] of tabs) document.getElementById(other).hidden = other !== id;
+    nav.querySelectorAll('button').forEach(b => b.className = `px-3 py-1.5 rounded text-sm ${b.dataset.tab === id ? 'bg-[#6B0F1A] text-white' : 'border'}`);
+    window.scrollTo(0, 0);
+    if (stale.delete(id)) await CCT[id === 'lessons' ? 'Lessons' : 'Grade'].init({ el: document.getElementById(id), user }); // pick up new classes
+  };
+  nav.onclick = e => { const id = e.target.dataset.tab; if (id) show(id).catch(err => alert(err.message)); };
+  show('app');
 }
 
 /* ---------- Admin portal ---------- */

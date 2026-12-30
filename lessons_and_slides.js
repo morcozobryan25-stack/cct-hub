@@ -201,12 +201,14 @@ async function render() {
   const topics = syllabus?.topics || [], cov = coverage(topics, modules);
   let h = `<h1 class="text-2xl font-bold text-[#6B0F1A] mb-2">Lessons</h1>
   <select data-f="class" class="${box} mb-3">${classes.map(c => `<option value="${esc(c.id)}" ${c.id === classId ? 'selected' : ''}>${esc(`${c.courseCode} – ${c.program}-${c.year}-${c.section}`)}</option>`).join('')}</select>
-  <section class="bg-white border rounded p-4 mb-3"><h2 class="font-bold">Syllabus</h2>
-  ${syllabus?.fileBlob ? btn('download', 'Download ' + esc(syllabus.fileName)) : ''}
-  ${staff() ? `<textarea id="topics" rows="5" class="${box}" placeholder="One topic per line">${esc(topics.map(t => t.title).join('\n'))}</textarea>
-    ${file('syllabus', 'Attach syllabus file', '.pdf,.docx,.txt')} ${btn('syllabus', 'Save syllabus')}
-    <p class="text-sm mt-2"><b>Coverage: ${cov.percent}%</b>. Not yet covered: ${esc(cov.uncovered.map(t => t.title).join('; ') || (topics.length ? 'none' : 'add topics first'))}</p>`
-    : `<ul class="list-disc pl-5 text-sm">${topics.map(t => `<li>${esc(t.title)}</li>`).join('')}</ul>`}</section>
+  <section class="bg-white border rounded p-4 mb-3"><h2 class="font-bold mb-2">Syllabus</h2>
+  ${syllabus?.fileBlob ? `<div class="mb-2">${btn('download', 'Download syllabus')} <span class="text-sm">${esc(syllabus.fileName)}</span></div>` : ''}
+  ${staff() ? `<p class="text-sm">${topics.length ? `<b>Coverage: ${cov.percent}%</b> (${topics.length - cov.uncovered.length} of ${topics.length} topics)` : 'No topics yet.'}</p>
+    ${cov.uncovered.length ? `<details class="text-sm my-1"><summary>Not yet covered (${cov.uncovered.length})</summary><ul class="list-disc pl-5 max-h-48 overflow-auto">${cov.uncovered.map(t => `<li>${esc(t.title)}</li>`).join('')}</ul></details>` : ''}
+    <details class="text-sm my-1" ${topics.length ? '' : 'open'}><summary>Edit topics and file</summary>
+      <textarea id="topics" rows="8" class="${box} my-1" placeholder="Type the course topics, one per line">${esc(topics.map(t => t.title).join('\n'))}</textarea>
+      ${file('syllabus', 'Attach syllabus file', '.pdf,.docx,.txt')} ${btn('syllabus', 'Save syllabus')}</details>`
+    : `<details class="text-sm"><summary>Course topics (${topics.length})</summary><ul class="list-disc pl-5">${topics.map(t => `<li>${esc(t.title)}</li>`).join('')}</ul></details>`}</section>
   <section class="bg-white border rounded p-4 mb-3"><h2 class="font-bold mb-2">Modules</h2>
   <div class="flex flex-wrap gap-2 mb-2">${modules.map(m => btn('open', esc(m.title), m.id)).join('') || 'No modules yet.'}</div>
   ${staff() ? `<input id="title" class="${box}" placeholder="Lesson title, e.g. Lesson 1: Patterns in Nature">
@@ -258,8 +260,7 @@ const actions = {
   open: id => { lessonId = id; },
   async syllabus() {
     const old = data.syllabus, f = $('[data-f=syllabus]').files[0];
-    let lines = $('#topics').value.split('\n').map(s => s.trim()).filter(Boolean);
-    if (!lines.length && f) lines = extract(await readText(f)).subtopics;
+    const lines = $('#topics').value.split('\n').map(s => s.trim()).filter(Boolean);
     const topics = lines.map(title => old?.topics.find(t => t.title === title) || { id: crypto.randomUUID(), title });
     await C().save([['syllabus', { ...old, id: classId, classId, topics, fileBlob: f || old?.fileBlob, fileName: f?.name || old?.fileName }]]);
   },
