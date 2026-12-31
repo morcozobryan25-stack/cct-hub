@@ -159,47 +159,161 @@ function downloadPaper(a) { // question paper only, never the key
   d.save(a.title.replace(/[^\w-]+/g, '_') + '.pdf');
 }
 
-/* ---------- Import an existing exam (.docx or .txt) ---------- */
+/* ---------- Read .docx and .pptx directly, so equations, numbering, tables and slides survive ---------- */
+async function unzip(buffer) {
+  const v = new DataView(buffer), bytes = new Uint8Array(buffer), files = new Map();
+  let end = bytes.length - 22;
+  while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('This file could not be opened. Save it again as .docx or .pptx.');
+  for (let i = 0, at = v.getUint32(end + 16, true); i < v.getUint16(end + 10, true); i++) {
+    const method = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true), n = v.getUint16(at + 28, true), local = v.getUint32(at + 42, true);
+    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+    files.set(new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + n)), { method, data: bytes.subarray(start, start + size) });
+    at += 46 + n + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+  }
+  return async name => { const f = files.get(name); if (!f) return null;
+    const stream = new Blob([f.data]).stream();
+    const xml = await new Response(f.method ? stream.pipeThrough(new DecompressionStream('deflate-raw')) : stream).text();
+    return new DOMParser().parseFromString(xml, 'application/xml'); };
+}
+const kids = (n, name) => [...(n?.childNodes || [])].filter(c => c.nodeType === 1 && (!name || c.nodeName === name));
+const first = (n, tag) => n?.getElementsByTagName(tag)[0];
+const SUP = { 0:'⁰',1:'¹',2:'²',3:'³',4:'⁴',5:'⁵',6:'⁶',7:'⁷',8:'⁸',9:'⁹','-':'⁻',n:'ⁿ' };
+const group = s => s.length > 1 && !/^[\w.]+$/.test(s) ? `(${s})` : s;
+/* Word equations become plain text, e.g. (a+b)/2, x², √7 */
+function math(n) {
+  const part = tag => kids(n, tag).map(math).join(''), chr = (pr, tag, def) => first(first(n, pr), tag)?.getAttribute('m:val') ?? def;
+  switch (n.nodeName) {
+    case 'm:t': case 'a:t': case 'w:t': return n.textContent.replace(/[\u{1D400}-\u{1D7FF}]/gu, c => c.normalize('NFKC')); // italic math letters to plain
+    case 'm:f': return `${group(part('m:num'))}/${group(part('m:den'))}`;
+    case 'm:sSup': { const s = part('m:sup'); return group(part('m:e')) + ([...s].every(c => SUP[c]) ? [...s].map(c => SUP[c]).join('') : '^' + group(s)); }
+    case 'm:sSub': return part('m:e') + '_' + group(part('m:sub'));
+    case 'm:sSubSup': return `${part('m:e')}_${group(part('m:sub'))}^${group(part('m:sup'))}`;
+    case 'm:rad': { const deg = part('m:deg'); return (deg ? `[${deg}]` : '') + '√' + group(part('m:e')); }
+    case 'm:d': return chr('m:dPr', 'm:begChr', '(') + kids(n, 'm:e').map(math).join(', ') + chr('m:dPr', 'm:endChr', ')');
+    case 'm:nary': return `${chr('m:naryPr', 'm:chr', '∫')}[${part('m:sub')} to ${part('m:sup')}] ${part('m:e')}`;
+    case 'm:limLow': return `${part('m:e')}(${part('m:lim')}) `;
+    case 'm:func': return `${part('m:fName')} ${part('m:e')}`;
+    case 'm:mr': return kids(n, 'm:e').map(math).join(', ') + '; ';
+    default: return /Pr$/.test(n.nodeName) ? '' : kids(n).map(math).join('');
+  }
+}
+function textOf(n) {
+  if (n.nodeName === 'w:t' || n.nodeName === 'a:t') return n.textContent;
+  if (n.nodeName === 'w:tab' && n.parentNode.nodeName === 'w:r') return '\t';
+  if (n.nodeName === 'w:br' || n.nodeName === 'a:br') return '\n';
+  if (n.nodeName === 'm:oMath') return math(n);
+  if (/^(w:del|w:instrText|mc:Fallback|w:pPr|w:rPr)$/.test(n.nodeName)) return '';
+  return kids(n).map(textOf).join('');
+}
+const ROW = '\u0001', CELL = '\u0002';
+async function docxLines(zip) {
+  const doc = await zip('word/document.xml'), num = await zip('word/numbering.xml'), formats = {}, count = {}, lines = [];
+  if (num) {
+    const abstract = Object.fromEntries([...num.getElementsByTagName('w:abstractNum')].map(a => [a.getAttribute('w:abstractNumId'),
+      Object.fromEntries(kids(a, 'w:lvl').map(l => [l.getAttribute('w:ilvl'), first(l, 'w:numFmt')?.getAttribute('w:val')]))]));
+    for (const n of num.getElementsByTagName('w:num')) formats[n.getAttribute('w:numId')] = abstract[first(n, 'w:abstractNumId').getAttribute('w:val')];
+  }
+  const paragraph = p => { // Word's automatic numbers are not stored as text, so rebuild them
+    const text = textOf(p), id = first(p, 'w:numId')?.getAttribute('w:val'), level = first(p, 'w:ilvl')?.getAttribute('w:val') || '0';
+    const format = formats[id]?.[level];
+    if (!format || format === 'none') return text;
+    if (format === 'bullet') return '• ' + text;
+    const key = id + ':' + level, n = count[key] = (count[key] || 0) + 1;
+    if (/Letter/.test(format)) return 'ABCDEFGHIJ'[(n - 1) % 10] + '. ' + text;
+    Object.keys(count).forEach(k => { if (/Letter/.test(formats[k.split(':')[0]]?.[k.split(':')[1]])) delete count[k]; }); // choices restart at A
+    return n + '. ' + text;
+  };
+  const block = n => {
+    if (n.nodeName === 'w:p') lines.push(...paragraph(n).split('\n'));
+    else if (n.nodeName === 'w:tbl') for (const row of kids(n, 'w:tr')) {
+      const cells = kids(row, 'w:tc').map(c => [...c.getElementsByTagName('w:p')].map(paragraph));
+      if (cells.length > 2 || (cells.length > 1 && cells.every(c => c.filter(t => t.trim()).length <= 1))) lines.push(ROW + cells.map(c => c.join(' ').replace(/\s+/g, ' ').trim()).join(CELL));
+      else cells.forEach(c => lines.push(...c.join('\n').split('\n')));
+    } else kids(n).forEach(block);
+  };
+  block(first(doc, 'w:body'));
+  return lines;
+}
+async function pptxLines(zip) {
+  const lines = [], slide = n => {
+    if (n.nodeName === 'a:p') lines.push(...textOf(n).split('\n'));
+    else if (n.nodeName === 'a:tbl') for (const row of kids(n, 'a:tr')) lines.push(ROW + kids(row, 'a:tc').map(c => textOf(c).trim()).join(CELL));
+    else if (n.nodeName !== 'mc:Fallback') kids(n).forEach(slide);
+  };
+  for (let i = 1, doc; (doc = await zip(`ppt/slides/slide${i}.xml`)); i++) {
+    const from = lines.length; slide(doc.documentElement);
+    const own = lines.splice(from).filter(l => l.trim()), q = own.findIndex(l => /^\d+[.)](?!\d)/.test(l));
+    // letters supplied by the slide design are not stored: a numbered question plus four plain lines means A to D
+    if (q >= 0 && own.length - q === 5 && !own.some(l => /^[A-F][.)]/.test(l))) own.splice(q + 1, 4, ...own.slice(q + 1).map((l, j) => `${'ABCD'[j]}. ${l}`));
+    lines.push(...own);
+  }
+  return lines;
+}
 async function examText(file) {
-  if (!/\.docx$/i.test(file.name)) return file.text();
-  const { value } = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() }, { ignoreEmptyParagraphs: false }) // keeps equation-only items;
-  const doc = new DOMParser().parseFromString(value.replace(/<li>/g, '<li>• ').replace(/<\/(p|li|h\d|tr)>/g, '$&\n'), 'text/html');
-  return doc.body.textContent;
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (ext === 'txt') return file.text();
+  if (ext !== 'docx' && ext !== 'pptx') throw new Error('Use a .docx, .pptx or .txt file. Save older .doc or .ppt files in the new format first.');
+  const zip = await unzip(await file.arrayBuffer());
+  return (await (ext === 'docx' ? docxLines : pptxLines)(zip)).join('\n');
 }
 function parseExam(text) {
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-  const items = [], keys = [];
-  let type = 'mc', part = '', q = null, skip = false, inKey = false, auto = 0, waiting = 0;
+  const items = [], keys = [], lines = [];
+  let columns = null, pastKey = false;
+  for (const raw of text.split('\n')) { // answer-key tables first: any table headed "Item/No." and "Answer"
+    if (!raw.startsWith(ROW)) { if (raw.trim()) { pastKey ||= /^(answer\s*key|key to correction)/i.test(raw.trim()); lines.push(raw.trim()); columns = null; } continue; }
+    const cells = raw.slice(1).split(CELL).map(c => c.trim());
+    const numbers = cells.map((c, i) => /^(item|no\.?|number|#)$/i.test(c) ? i : -1).filter(i => i >= 0);
+    const answers = cells.map((c, i) => /^(ans\.?|answers?|key)$/i.test(c) ? i : -1).filter(i => i >= 0);
+    if (numbers.length && answers.length) columns = answers.map(a => [numbers.filter(n => n < a).pop() ?? numbers[0], a]);
+    else if (columns) columns.forEach(([n, a]) => { if (/^\d+\.?$/.test(cells[n]) && cells[a]) keys.push({ part: '', no: parseInt(cells[n], 10), value: cells[a] }); });
+    else if (!pastKey) lines.push(...cells.filter(Boolean)); // working tables in a key are not answers
+  }
+  let type = 'mc', part = '', q = null, skip = false, inKey = false, auto = 0, waiting = 0, itemNo = 0, choice = null, context = [], hasContext = false;
+  const make = (no, stem) => { q = { id: crypto.randomUUID(), type, part, no, stem: [...context, stem].filter(Boolean).join('\n'), blank: !stem,
+    choices: type === 'mc' ? [] : undefined, answer: '', points: 1, topic: '', bloom: 'Understand', difficulty: 5 }; context = []; hasContext = false; items.push(q); };
   const heading = line => {
+    if (/^[A-F][.)]\s|^\d+[.)]|^_{2,}/.test(line)) return false;
     const roman = line.match(/^(?:test|part)\s+([IVX]+|\d+)\b/i);
-    const kind = /true or false/i.test(line) ? 'tf' : /identification/i.test(line) ? 'id' : /multiple choice/i.test(line) ? 'mc' : /(problem solving|word problem|solve the following)/i.test(line) ? 'wp' : null;
-    if (!roman && !(kind && line.length < 80 && !/^\d/.test(line))) return false;
+    const kind = /true or false/i.test(line) ? 'tf' : /identification/i.test(line) ? 'id' : /multiple[- ]choice/i.test(line) ? 'mc' : /(word problem|problem solving|solve the following|show your (complete )?solution)/i.test(line) ? 'wp' : null;
+    if (!roman && !(kind && line.length < 140)) return false;
     waiting = 0; type = kind || 'wp'; part = roman ? roman[1].toUpperCase() : type; q = null; auto = 0; return true;
   };
-  for (const line of lines) {
-    if (/^(answer\s*key|answers?|key to correction)s?\s*:?$/i.test(line)) { inKey = true; skip = false; part = ''; auto = 0; continue; }
-    if (/general (directions|instructions)/i.test(line)) skip = true; // numbered rules are not items
-    if (/^(directions\s*:|test\s+[IVX\d])/i.test(line)) skip = false;
+  for (let line of lines) {
+    if (/^(answer\s*key|key to correction)/i.test(line) || /^answers?\s*:?$/i.test(line)) { inKey = true; skip = false; part = ''; auto = 0; q = null; continue; }
+    if (/general (directions|instructions)|instructions to students/i.test(line)) skip = true; // numbered rules are not items
+    if (/^(directions\s*:|test\s+[IVX\d]|part\s+[IVX\d]|questions\s*:?$)|^_{2,}\s*\d/i.test(line)) skip = false;
+    if (/^questions\s*:?$/i.test(line)) continue;
+    line = line.replace(/^_{2,}\s*(?=\d+[.)])/, ''); // "____ 1." answer blanks
+    if (!inKey && /(study )?situation\b.*(refer|:)|surveyed|(\d+\s*,\s*){6,}/i.test(line) && !/^(\d+[.)](?!\d)|[A-F][.)]\s)/.test(line)) { hasContext = true; q = null; }
+    if (hasContext && !/^(\d+[.)](?!\d)|item \d+|directions|questions)/i.test(line) && !/^(general )?instructions|^compute for/i.test(line)) { context.push(line); continue; }
     if (skip || heading(line)) continue;
     if (inKey) {
       const pairs = /(\d+)\s*[.):\-]?\s*(true|false|[A-F])\b\.?/gi;
-      if (waiting && /^\d+[.)](\s|$)/.test(line)) waiting = 0; // that answer was empty (an equation)
+      if (waiting && /^\d+[.)](\s|$)/.test(line)) waiting = 0;
       if (waiting) { keys.push({ part, no: waiting, value: line }); waiting = 0; }
-      else if (/^\d+[.)]?$/.test(line)) waiting = parseInt(line, 10); // table: number cell, then answer cell
+      else if (/^\d+[.)]$/.test(line)) waiting = parseInt(line, 10);
       else if (line.match(pairs) && !line.replace(pairs, '').replace(/[\s,;|]/g, '')) for (const m of line.matchAll(pairs)) keys.push({ part, no: +m[1], value: m[2] });
-      else { const one = line.match(/^(\d+)\s*[.):\-]\s*(.+)$/) || (line.startsWith('•') && [0, ++auto, line.slice(1).trim()]);
+      else { const one = line.match(/^(\d+)\s*[.):\-]\s*(.+)$/); // bulleted working is not an answer
         if (one) keys.push({ part, no: +one[1], value: one[2] }); }
       continue;
     }
-    const start = line.match(/^(?:(\d+)[.)](?!\d)|•)\s*(.*)/), given = line.match(/^(?:correct\s+)?(?:answer|ans)\s*[:\-]\s*(.+)$/i);
-    if (given && q) q.given = given[1];
-    else if (start) { q = { id: crypto.randomUUID(), type, part, no: start[1] ? +start[1] : ++auto, stem: start[2] || '[Equation not imported. Retype this question.]', blank: !start[2], choices: type === 'mc' ? [] : undefined, answer: '', points: 1,
-      topic: '', bloom: 'Understand', difficulty: 5 }; items.push(q); }
-    else if (q?.choices && /^[A-F][.)]\s/.test(line)) // "A. x <tab> C. y" may share a line
-      line.split(/\t+|\s{2,}(?=[A-F][.)]\s)/).forEach(c => { const m = c.match(/^([A-F])[.)]\s*(.+)/); if (m) q.choices['ABCDEF'.indexOf(m[1])] = m[2]; });
-    else if (/^(prepared|checked|approved|noted) by/i.test(line)) q = null;
+    const slide = line.match(/^item\s+(\d+)\s+of\s+\d+$/i), start = line.match(/^(?:(\d+)[.)](?!\d)|•)\s*(.*)/);
+    const given = line.match(/^(?:correct\s+)?(?:answer|ans)\s*[:\-]\s*(.+)$/i);
+    if (slide) { itemNo = +slide[1]; q = null; }
+    else if (given && q) q.given = given[1];
+    else if (start) { make(start[1] ? +start[1] : ++auto, start[2]); itemNo = 0; choice = null; }
+    else if (itemNo) { make(itemNo, line); itemNo = 0; choice = null; }
+    else if (q?.choices && /^[A-F][.)]?$/.test(line)) choice = 'ABCDEF'.indexOf(line[0]); // letter alone, text on the next line
+    else if (q?.choices && choice !== null) { q.choices[choice] = line; choice = null; }
+    else if (q?.choices && /^[A-F][.)]\s*\S/.test(line)) // "A. x <tab> C. y" may share a line
+      line.split(/\t+(?=\s*[A-F][.)])|\s{2,}(?=[A-F][.)]\s)/).forEach(c => { const m = c.match(/^([A-F])[.)]\s*(.+)/); if (m) q.choices['ABCDEF'.indexOf(m[1])] = m[2]; });
+    else if (/^(quiz\b|name\s*:|note\b|prepared|checked|approved|noted|math1a\b|stat\s*1\b|city college|republic of)/i.test(line)) q = null;
+    else if (q && !q.choices?.some(Boolean) && !/^\d+$/.test(line)) { q.stem = q.blank ? line : q.stem + '\n' + line; q.blank = false; }
   }
-  const done = items.map(i => i.choices && !i.choices.length ? { ...i, type: 'id', choices: undefined } : i);
+  const PROBLEM = /(how many|how much|compute|calculate|solve|find|evaluate|what (was|is) the)/i;
+  const done = items.map(i => { if (i.choices?.filter(Boolean).length) return i;
+    const t = i.type === 'mc' ? (PROBLEM.test(i.stem) ? 'wp' : 'id') : i.type; return { ...i, type: t, choices: undefined }; });
   const setAnswer = (item, value) => {
     const v = value.replace(/\*+/g, '').trim(), letter = v.match(/^([A-F])(?:[.)]|$)/i);
     if (item.choices) item.answer = (letter && item.choices['ABCDEF'.indexOf(letter[1].toUpperCase())]) || item.choices.find(c => c?.toLowerCase() === v.toLowerCase()) || '';
@@ -211,7 +325,9 @@ function parseExam(text) {
     if (!found.length && !k.part && done[k.no - 1]) found = [done[k.no - 1]];
     if (found.length === 1) setAnswer(found[0], k.value); // unclear matches are left blank for you
   }
-  return done.filter(i => !i.blank || i.answer || keys.length).map(({ part, no, given, blank, ...i }) => i); // empty numbers without answers are dropped
+  const seen = new Set(); // two identical copies printed on one page count once
+  return done.filter(i => { const id = i.stem + '|' + (i.choices || []).join('|'); if ((i.blank && !i.answer && !keys.length) || seen.has(id)) return false; seen.add(id); return true; })
+    .map(({ part, no, given, blank, ...i }) => ({ ...i, stem: i.stem || '[No text found. Retype this question.]' }));
 }
 const suggest = topic => [`Pre-test: 5 recall items on ${topic}`, `Activity: students photograph or sketch a real example of ${topic} and explain the rule`,
   `Quiz: 10 situational items on ${topic}, difficulty 3–7`, `Performance task: design a product or layout that applies ${topic}`];
@@ -266,7 +382,7 @@ async function render() {
     ${num('min', 'Difficulty from', 1, 1, 10, 'range')}${num('max', 'to', 10, 1, 10, 'range')}
     ${num('target', 'Target total score (optional)', '')}
     ${btn('generate', 'Generate items')}${btn('suggest', 'Suggest assessments')}
-    <label class="text-sm">Import exam <input id="file" type="file" accept=".docx,.txt"></label>
+    <label class="text-sm">Import exam <input id="file" type="file" accept=".docx,.pptx,.txt"></label>
     <input id="key" placeholder="Answer key: 1 D 2 B 3 A" class="${box} flex-1">${btn('key', 'Apply key')}
   </div>
   <p class="text-sm font-bold">${draft.items.length} items, ${total(draft.items)} points</p>
@@ -348,5 +464,5 @@ async function init({ el, user }) {
   };
   await render();
 }
-window.CCT.Assess = { init, generate, scoreItem, parseExam, publish, forStudent, downloadPaper, suggest };
+window.CCT.Assess = { init, examText, generate, scoreItem, parseExam, publish, forStudent, downloadPaper, suggest };
 })();
